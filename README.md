@@ -2,6 +2,8 @@
 
 Read-only retrieval and receipt-backed USD reporting for direct-owner WETH/USDC positions on Ethereum Mainnet. Live chain retrieval and an independent official SDK cross-check passed before accounting was implemented. The first real-data sample was successfully delivered to the configured private Telegram chat on **30 November 2026, Hong Kong time**. The approved private GitHub cloud configuration schedules reports for **08:00 HKT / 00:00 UTC** in [zolids-bit/metric-telegram-bot](https://github.com/zolids-bit/metric-telegram-bot). No signing or private wallet keys are used.
 
+**Cloud deployment is enabled and verified.** The [end-to-end cloud test](https://github.com/zolids-bit/metric-telegram-bot/actions/runs/46337817572) passed on 30 November 2026, including live Mainnet/SDK checks, Telegram delivery and private SQLite history backup. The next scheduled report is **1 December 2026 at 08:00 HKT**. The user's PC does not need to stay on; GitHub may delay scheduled starts.
+
 ## Original verified position snapshot
 
 Wallet: `0x5a6f9509F1c977BcBAC2F4329745783B3DBDa1E3`.
