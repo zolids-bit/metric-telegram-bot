@@ -1,0 +1,18 @@
+{
+  "name": "metric-mainnet-sdk-proof",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only, block-pinned official SDK cross-check of a Python position diagnostic",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "verify": "node --env-file=../.env verify.mjs",
+    "test": "node --test verify.test.mjs"
+  },
+  "dependencies": {
+    "@metric.xyz/metric-omm-sdk-v1": "0.7.4",
+    "viem": "2.58.8"
+  }
+}
