@@ -280,9 +280,43 @@ def reconcile_transactions(w3, pool, wallet, events, info, block):
     return results
 
 
-def reconcile_history(w3, snapshot):
+def reconcile_history(w3, snapshot, checkpoint=None):
     """Convenience adapter for persisted exact-integer JSON position snapshots."""
     if snapshot.get('status') != 'direct_owner_share_replay_matched':
         raise RuntimeError('A successfully reconciled position snapshot is required')
-    return reconcile_transactions(w3, snapshot['pool'], snapshot['wallet'],
-                                  snapshot['event_bin_rows'], snapshot['pool_info'], _int(snapshot['block']))
+    cached, pending = [], snapshot['event_bin_rows']
+    if checkpoint is not None and _int(checkpoint['snapshot']['block']) <= _int(snapshot['block']):
+        before = checkpoint['snapshot']
+        if (before['pool'].lower() != snapshot['pool'].lower()
+                or before['wallet'].lower() != snapshot['wallet'].lower()
+                or before.get('status') != 'direct_owner_share_replay_matched'):
+            raise RuntimeError('Saved receipt evidence belongs to another wallet or pool')
+        old_rows, current_rows = defaultdict(list), defaultdict(list)
+        for row in before['event_bin_rows']:
+            old_rows[row['tx_hash'].lower()].append(row)
+        for row in pending:
+            current_rows[row['tx_hash'].lower()].append(row)
+        flows = {flow['tx_hash'].lower(): flow for flow in checkpoint['accounting']['flow_valuations']}
+        if len(flows) != len(checkpoint['accounting']['flow_valuations']) or set(flows) != set(old_rows):
+            raise RuntimeError('Saved receipt evidence is incomplete or duplicated')
+        for txhash, rows in old_rows.items():
+            now = current_rows.get(txhash, [])
+            if (sorted(map(_same_event, rows)) != sorted(map(_same_event, now))
+                    or sorted((_int(r['block']), r['block_hash'], r['time_utc']) for r in rows)
+                    != sorted((_int(r['block']), r['block_hash'], r['time_utc']) for r in now)):
+                raise RuntimeError('Previously verified transaction history changed')
+            flow = flows[txhash]
+            if (flow.get('verified_contract_runtime') is not True
+                    or flow.get('actual_token_transfers_matched') is not True
+                    or _int(flow['block']) != _int(rows[0]['block'])
+                    or flow['block_hash'] != rows[0]['block_hash']
+                    or flow['time_utc'] != rows[0]['time_utc']
+                    or flow['receipt_event_rows_matched'] != len(rows)):
+                raise RuntimeError('Saved receipt evidence is not verified')
+            cached.append(flow)
+        pending = [row for row in pending if row['tx_hash'].lower() not in old_rows]
+    fresh = (reconcile_transactions(w3, snapshot['pool'], snapshot['wallet'], pending,
+                                   snapshot['pool_info'], _int(snapshot['block'])) if pending else [])
+    if not cached and not fresh:
+        raise RuntimeError('No liquidity transactions to reconcile')
+    return sorted(cached + fresh, key=lambda row: (_int(row['block']), row['tx_hash']))

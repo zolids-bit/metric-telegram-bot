@@ -47,6 +47,15 @@ class ReportStoreTests(unittest.TestCase):
             self.assertIsNone(store.delivery_status(scope_key(snapshot()), '2026-01-01'))
             self.assertIsNone(store.previous(scope_key(snapshot()), 100))
 
+    def test_checkpoint_reuses_verified_evidence_even_when_telegram_failed(self):
+        with ReportStore(self.path) as store:
+            self.assertIsNone(store.checkpoint(scope_key(snapshot())))
+            self.prepare(store, block=20, day='2026-01-01', state='sent')
+            self.prepare(store, block=30, day='2026-01-02', state='failed')
+            self.prepare(store, block=90, day='2026-01-02', wallet=OTHER_WALLET, state='sent')
+            self.assertEqual(store.checkpoint(scope_key(snapshot()))['snapshot']['block'], 30)
+            self.assertEqual(store.previous(scope_key(snapshot()), 31)['snapshot']['block'], 20)
+
     def test_sending_state_is_committed_before_transport_and_survives_reopen(self):
         with ReportStore(self.path) as store:
             identity = self.prepare(store)

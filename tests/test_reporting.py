@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from contextlib import redirect_stdout
+from io import StringIO
 
 import report
 from report_store import DeliveryStateError, ReportStore, scope_key
@@ -207,6 +209,55 @@ class SDKBindingTests(unittest.TestCase):
         with self.assertRaises(RuntimeError) as error:
             report.verify_sdk(self.path)
         self.assertNotIn(SECRET, str(error.exception))
+
+
+class ReportExecutionTests(unittest.TestCase):
+    def test_normal_preview_reuses_saved_history_and_one_client_without_sdk(self):
+        with TemporaryDirectory(prefix='metric-synthetic-preview-') as directory:
+            root = Path(directory)
+            saved_accounting = {**accounting(), 'flow_valuations': []}
+            with ReportStore(root / 'data' / 'metric.sqlite3') as store:
+                store.prepare(snapshot(), saved_accounting, 'SYNTHETIC', DAY)
+            current = {**snapshot(), 'block': 1235}
+            cfg = SimpleNamespace(rpc_url='https://example.invalid', pool=POOL, wallet=WALLET)
+            with patch.object(report, 'ROOT', root), \
+                    patch('sys.argv', ['report.py']), \
+                    patch('report.load_config', return_value=cfg), \
+                    patch('report.connect') as connect, \
+                    patch('report.collect_snapshot', return_value=current) as collect, \
+                    patch('report.save_snapshot', return_value=root / 'position.json'), \
+                    patch('report.verify_sdk') as audit, \
+                    patch('report.reconcile_history', return_value=[]) as reconcile, \
+                    patch('report.PriceClient') as prices, \
+                    patch('report.build_accounting', return_value=accounting()), \
+                    patch('report.check_snapshot'), redirect_stdout(StringIO()):
+                report.run()
+                connect.assert_called_once_with(cfg.rpc_url)
+                self.assertIs(collect.call_args.kwargs['w3'], connect.return_value)
+                self.assertEqual(collect.call_args.kwargs['checkpoint'], snapshot())
+                self.assertIsNotNone(reconcile.call_args.args[2])
+                prices.return_value.seed.assert_called_once_with([])
+                audit.assert_not_called()
+
+    def test_already_delivered_daily_needs_no_rpc_price_or_telegram_calls(self):
+        with TemporaryDirectory(prefix='metric-synthetic-duplicate-') as directory:
+            root = Path(directory)
+            day = datetime.now(report.HKT).date().isoformat()
+            with ReportStore(root / 'data' / 'metric.sqlite3') as store:
+                identity = store.prepare(snapshot(), accounting(), 'SYNTHETIC', day)
+                store.begin_delivery(identity)
+                store.finish_delivery(identity, 1234)
+            cfg = SimpleNamespace(pool=POOL, wallet=WALLET)
+            with patch.object(report, 'ROOT', root), \
+                    patch('sys.argv', ['report.py', '--send']), \
+                    patch('report.load_config', return_value=cfg), \
+                    patch('report.connect') as connect, \
+                    patch('report.PriceClient') as prices, \
+                    patch('report.send_message') as send, \
+                    patch('report.verify_sdk') as audit, redirect_stdout(StringIO()):
+                report.run()
+                for operation in (connect, prices, send, audit):
+                    operation.assert_not_called()
 
 
 if __name__ == '__main__':

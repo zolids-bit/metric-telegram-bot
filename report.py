@@ -16,7 +16,7 @@ from main import check_snapshot, collect_snapshot, exact_json, save_snapshot
 from pricing import PriceClient
 from reconciliation import reconcile_history
 from report_store import DeliveryStateError, ReportStore, scope_key
-from telegram_bot import TelegramError, send_message, validate_destination
+from telegram_bot import TelegramError, send_message
 from web3 import Web3
 
 
@@ -66,7 +66,7 @@ def render_report(snapshot, accounting, *, sample=False):
                   f"PnL after tracked gas: {usd(period['pnl_after_tracked_gas_usd'], True)}"]
     lines += [
         '',
-        'Sources: Ethereum receipts, Metric SDK 0.7.4, DeFiLlama historical USD prices.',
+        'Sources: Ethereum receipts, verified Metric pool storage, DeFiLlama historical USD prices.',
         'LP fees are included in reserves. Approval/failed-transaction gas is excluded.',
         'Direct-owner pool positions only; amounts are reserve estimates.',
     ]
@@ -120,6 +120,7 @@ def run():
     parser.add_argument('--setup-test', action='store_true', help='Send one sample without consuming today\'s scheduled delivery')
     parser.add_argument('--snapshot', type=Path, help='Use an existing snapshot for a preview/setup test')
     parser.add_argument('--block', type=int, help='Choose an already finalized block for a local preview')
+    parser.add_argument('--audit', action='store_true', help='Also run the independent official SDK cross-check (requires Node)')
     args = parser.parse_args()
     if args.setup_test and not args.send:
         parser.error('--setup-test requires --send')
@@ -138,8 +139,8 @@ def run():
             return
         if args.send and status in ('sending', 'unknown'):
             raise DeliveryStateError('Prior delivery is uncertain; manual review required before resend')
-        if args.send:
-            validate_destination()
+        checkpoint = None if args.audit or args.snapshot or args.block is not None else store.checkpoint(scope)
+        w3 = connect(cfg.rpc_url)
         if args.snapshot:
             path = args.snapshot.resolve()
             snapshot = json.loads(path.read_text(encoding='utf-8-sig'))
@@ -147,17 +148,22 @@ def run():
                     or snapshot['wallet'].lower() != cfg.wallet.lower()):
                 raise RuntimeError('Snapshot does not match the configured pool and wallet')
         else:
-            snapshot = collect_snapshot(cfg, args.block)
+            snapshot = collect_snapshot(cfg, args.block, w3=w3,
+                                        checkpoint=None if checkpoint is None else checkpoint['snapshot'])
             path = save_snapshot(snapshot)
         if args.send:
             require_fresh(snapshot)
-        logging.info('Verifying snapshot with the official SDK')
-        proof = verify_sdk(path)
-        w3 = connect(cfg.rpc_url)
+        proof = None
+        if args.audit or args.snapshot:
+            logging.info('Verifying snapshot with the official SDK')
+            proof = verify_sdk(path)
         logging.info('Reconciling actual liquidity receipts and native refunds')
-        flows = reconcile_history(w3, snapshot)
+        flows = reconcile_history(w3, snapshot, checkpoint)
         previous = store.previous(scope_key(snapshot), int(snapshot['block']))
-        accounting = build_accounting(snapshot, flows, PriceClient(), previous)
+        prices = PriceClient()
+        if checkpoint is not None:
+            prices.seed(checkpoint['accounting']['flow_valuations'])
+        accounting = build_accounting(snapshot, flows, prices, previous)
         check_snapshot(w3, int(snapshot['block']), Web3.to_bytes(hexstr=snapshot['block_hash']))
         message = render_report(snapshot, accounting, sample=args.setup_test or not args.send)
         directory = ROOT / 'data' / 'reports'

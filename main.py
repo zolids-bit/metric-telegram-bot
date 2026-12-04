@@ -3,6 +3,7 @@ import json
 import logging
 from pathlib import Path
 from datetime import datetime, timezone
+from web3 import Web3
 from config import load_config
 from blockchain import connect, retry
 from metric_data import pool_info, history, positions
@@ -25,9 +26,10 @@ def check_snapshot(w3, number, block_hash):
         raise RuntimeError('Snapshot block changed during scan')
 
 
-def collect_snapshot(cfg, requested_block=None, pool_only=False):
+def collect_snapshot(cfg, requested_block=None, pool_only=False, *, w3=None, checkpoint=None):
     """Collect a reconciled snapshot; callers decide whether/how to persist it."""
-    w3 = connect(cfg.rpc_url)
+    if w3 is None:
+        w3 = connect(cfg.rpc_url)
     finalized = retry(lambda: w3.eth.get_block('finalized'))
     if requested_block is not None and not 0 <= requested_block <= finalized['number']:
         raise RuntimeError('Requested block must already be finalized')
@@ -46,19 +48,36 @@ def collect_snapshot(cfg, requested_block=None, pool_only=False):
         start = DEPLOYMENT_BLOCK
     if start != DEPLOYMENT_BLOCK:
         raise RuntimeError('Configured deployment block disagrees with verified deployment evidence')
-    if start > block or not retry(lambda: w3.eth.get_code(cfg.pool,block_identifier=start)):
-        raise RuntimeError('Invalid deployment block')
-    if start and retry(lambda: w3.eth.get_code(cfg.pool,block_identifier=start-1)):
-        raise RuntimeError('Configured start is after deployment; history incomplete')
-    logging.info('Scanning liquidity logs from deployment block %s',start)
-    events = history(w3,cfg.pool,cfg.wallet,start,block,cfg.chunk_size,info)
+    old_events = []
+    if checkpoint is not None and int(checkpoint['block']) <= block:
+        if (checkpoint.get('status') != 'direct_owner_share_replay_matched'
+                or checkpoint.get('chain_id') != 1
+                or checkpoint['pool'].lower() != cfg.pool.lower()
+                or checkpoint['wallet'].lower() != cfg.wallet.lower()
+                or checkpoint.get('deployment_block') != DEPLOYMENT_BLOCK
+                or int(checkpoint['block']) < DEPLOYMENT_BLOCK):
+            raise RuntimeError('Saved history does not match this wallet and audited pool')
+        check_snapshot(w3, int(checkpoint['block']), Web3.to_bytes(hexstr=checkpoint['block_hash']))
+        # Persisted large integers are strings for JSON/JavaScript precision.
+        old_events = [{**row, **{key: int(row[key]) for key in
+                      ('salt', 'bin', 'shares_delta', 'delta0_scaled', 'delta1_scaled')}}
+                      for row in checkpoint['event_bin_rows']]
+        start = int(checkpoint['block']) + 1
+    else:
+        if start > block or not retry(lambda: w3.eth.get_code(cfg.pool,block_identifier=start)):
+            raise RuntimeError('Invalid deployment block')
+        if start and retry(lambda: w3.eth.get_code(cfg.pool,block_identifier=start-1)):
+            raise RuntimeError('Configured start is after deployment; history incomplete')
+    logging.info('Scanning liquidity logs from block %s',start)
+    events = old_events + history(w3,cfg.pool,cfg.wallet,start,block,cfg.chunk_size,info)
     bins, amounts = positions(w3,cfg.pool,cfg.wallet,events,info,block)
     check_snapshot(w3, block, head['hash'])
-    return {**base,'deployment_block':start,'status':'direct_owner_share_replay_matched',
+    return {**base,'deployment_block':DEPLOYMENT_BLOCK,'history_scan_from_block':start,
+              'status':'direct_owner_share_replay_matched',
               'event_bin_rows':events,'active_bins':bins,'estimated_full_removal_amounts':amounts,
               'deployment_transaction':DEPLOYMENT_TX,
               'official_sdk_reference':{'version':SDK_VERSION,'commit':SDK_COMMIT},
-              'sdk_crosscheck':'pending; run sdk-proof/verify.mjs against this snapshot',
+              'sdk_crosscheck':'optional audit; run report.py --audit or sdk-proof/verify.mjs',
               'scope':'direct owner only; not USD accounting or proof of beneficial ownership'}
 
 

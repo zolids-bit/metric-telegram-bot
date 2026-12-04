@@ -119,6 +119,42 @@ class PriceClient:
         except (requests.RequestException, ValueError, TypeError):
             # Do not expose exception text, request headers or response bodies.
             raise PriceError('SourceUnavailableOrInvalidJSON') from None
+        return self._validate(payload, timestamp, url)
+
+    def seed(self, flow_valuations):
+        """Reuse saved historical observations, with the same quote validation."""
+        for flow in flow_valuations:
+            coins, requested = {}, set()
+            try:
+                saved = flow['prices']
+                if set(saved) != set(TOKENS):
+                    raise PriceError('InvalidSavedQuoteIdentity')
+                for symbol, (address, _) in TOKENS.items():
+                    quote = saved[symbol]
+                    if (quote['address'].lower() != address or quote['symbol'] != symbol
+                            or quote['source'] != 'DefiLlama' or quote['chain'] != 'ethereum'):
+                        raise PriceError('InvalidSavedQuoteIdentity')
+                    if (not isinstance(quote['price_usd'], str)
+                            or (quote['confidence'] is not None and not isinstance(quote['confidence'], str))):
+                        raise PriceError('InvalidSavedQuotes')
+                    requested.add(_integer(quote['requested_timestamp'], 'InvalidSavedTimestamp'))
+                    coin = {'symbol': symbol, 'decimals': quote['decimals'],
+                            'price': Decimal(quote['price_usd']), 'timestamp': quote['quote_timestamp']}
+                    if quote['confidence'] is not None:
+                        coin['confidence'] = Decimal(quote['confidence'])
+                    coins[f'ethereum:{address}'] = coin
+                if len(requested) != 1:
+                    raise PriceError('ConflictingSavedTimestamps')
+                timestamp = requested.pop()
+                coin_ids = ','.join(f'ethereum:{address}' for address, _ in TOKENS.values())
+                url = f'{PRICE_HOST}/prices/historical/{timestamp}/{coin_ids}'
+                if any(quote['source_url'] != url for quote in saved.values()):
+                    raise PriceError('InvalidSavedQuoteSource')
+                self._validate({'coins': coins}, timestamp, url)
+            except (KeyError, TypeError, ValueError, InvalidOperation, AttributeError):
+                raise PriceError('InvalidSavedQuotes') from None
+
+    def _validate(self, payload, timestamp, url):
         if not isinstance(payload, dict) or not isinstance(payload.get('coins'), dict):
             raise PriceError('MissingCoinResponse')
         quotes = {}

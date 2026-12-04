@@ -76,6 +76,17 @@ class ReportStore:
         return {'snapshot': json.loads(row['snapshot_json']),
                 'accounting': json.loads(row['accounting_json'])}
 
+    def checkpoint(self, scope):
+        """Reuse verified financial evidence, even if Telegram later failed."""
+        row = self.connection.execute('''
+            SELECT snapshot_json,accounting_json FROM reports
+            WHERE scope=? ORDER BY block_number DESC LIMIT 1
+        ''', (scope,)).fetchone()
+        if row is None:
+            return None
+        return {'snapshot': json.loads(row['snapshot_json']),
+                'accounting': json.loads(row['accounting_json'])}
+
     def prepare(self, snapshot, accounting, message, day, run_type='daily'):
         scope = scope_key(snapshot)
         identity = hashlib.sha256(f'{scope}:{day}:{run_type}'.encode()).hexdigest()
